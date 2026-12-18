@@ -119,6 +119,19 @@ to be "committed" or locked, and no history is kept.
 - The form key `SMS` was chosen because `DS` is already used by `serverDescription`
   ("Device Name") and `SM` for the smoothing toggle; `SMS` (smoothing speed) is free.
 
+### 4.1.1 JSON control
+
+- **Runtime via `/json`** (not persisted to flash):
+  - `ddpSmoothing` : bool (enable/disable immediately)
+  - `ddpSmoothingSpeed` : int 1–255 (0 or out-of-range values are ignored)
+  - Both values are also returned in `/json` state output.
+  - Example: `POST /json` with `{"ddpSmoothing":true,"ddpSmoothingSpeed":120}`
+- **Persisted via `/json/cfg`** (`interfaces.live`):
+  - `ddp-sm` : bool
+  - `ddp-sms` : int 1–255
+  - Example: `POST /json/cfg` with `{"if":{"live":{"ddp-sm":true,"ddp-sms":120}}}`
+  - A `/json/cfg` change is saved to flash automatically (`configNeedsWrite`).
+
 ### 4.2 Behavioural notes
 
 - Saving the setting takes effect immediately on the next received DDP frame; no

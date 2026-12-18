@@ -41,6 +41,15 @@
 </head>
 <body>
 <button type=submit id="b" onclick="window.location=getURL('/')">Back</button>
+<form id="ddpForm" name="Sf" method="post" action="/settings/ddp" onsubmit="this.action=getURL('/settings/ddp')">
+<div class="sec" style="margin-top:2vh; text-align:left;">
+<h4 style="text-align:center; margin-bottom:4px;">DDP Smoothing</h4>
+DDP smoothing: <input type="checkbox" name="SM"><br>
+DDP smoothing speed: <input name="SMS" type="number" min="1" max="255" value="80" required><br>
+<small>(fraction of the remaining gap erased per tick; higher = faster response, lower = smoother decay)</small><br>
+<button type="submit" style="height:auto; width:auto; font-size:1rem; padding:8px 16px; margin:8px auto 0; min-width:96px;">Save</button>
+</div>
+</form>
 <button type="submit" onclick="window.location=getURL('/settings/wifi')">WiFi & Network</button>
 <button type="submit" onclick="window.location=getURL('/settings/leds')">LED & Hardware</button>
 <button type="submit" onclick="window.location=getURL('/settings/pins')">Pin Info</button>

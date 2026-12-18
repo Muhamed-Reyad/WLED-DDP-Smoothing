@@ -620,9 +620,10 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   CJSON(arlsDisableGammaCorrection, if_live[F("no-gc")]); // false
   CJSON(arlsOffset, if_live[F("offset")]); // 0
   CJSON(ddpSmoothingEnabled, if_live[F("ddp-sm")]);  // DDP frame interpolation
-  CJSON(ddpSmoothingSpeed, if_live[F("ddp-sms")]);
-  if (ddpSmoothingSpeed > DDP_SMOOTHING_MAX_SPEED) ddpSmoothingSpeed = DDP_SMOOTHING_MAX_SPEED;
-  if (ddpSmoothingSpeed < 1) ddpSmoothingSpeed = 1;
+  {
+    int ddpSms = if_live[F("ddp-sms")] | (int)ddpSmoothingSpeed;
+    if (ddpSms >= 1 && ddpSms <= DDP_SMOOTHING_MAX_SPEED) ddpSmoothingSpeed = ddpSms;
+  }
 
 #ifndef WLED_DISABLE_ALEXA
   CJSON(alexaEnabled, interfaces["va"][F("alexa")]); // false

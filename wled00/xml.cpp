@@ -210,6 +210,8 @@ void getSettingsJS(byte subPage, Print& settingsScript)
 
   if (subPage == SUBPAGE_MENU)
   {
+    printSetFormCheckbox(settingsScript,PSTR("SM"),ddpSmoothingEnabled);
+    printSetFormValue(settingsScript,PSTR("SMS"),ddpSmoothingSpeed);
   #ifdef WLED_DISABLE_2D // include only if 2D is not compiled in
     settingsScript.print(F("gId('2dbtn').style.display='none';"));
   #endif
@@ -524,8 +526,6 @@ void getSettingsJS(byte subPage, Print& settingsScript)
     printSetFormCheckbox(settingsScript,PSTR("FB"),arlsForceMaxBri);
     printSetFormCheckbox(settingsScript,PSTR("RG"),arlsDisableGammaCorrection);
     printSetFormValue(settingsScript,PSTR("WO"),arlsOffset);
-    printSetFormCheckbox(settingsScript,PSTR("SM"),ddpSmoothingEnabled);
-    printSetFormValue(settingsScript,PSTR("SMS"),ddpSmoothingSpeed);
     #ifndef WLED_DISABLE_ALEXA
     printSetFormCheckbox(settingsScript,PSTR("AL"),alexaEnabled);
     printSetFormValue(settingsScript,PSTR("AI"),alexaInvocationName);

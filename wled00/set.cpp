@@ -13,8 +13,8 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     return;
   }
 
-  //0: menu 1: wifi 2: leds 3: ui 4: sync 5: time 6: sec 7: DMX 8: usermods 9: N/A 10: 2D
-  if (subPage < 1 || subPage > 10 || !correctPIN) return;
+  //0: menu 1: wifi 2: leds 3: ui 4: sync 5: time 6: sec 7: DMX 8: usermods 9: N/A 10: 2D 11: pins 12: DDP smoothing
+  if (subPage < 1 || subPage > SUBPAGE_DDP || !correctPIN) return;
 
   //WIFI SETTINGS
   if (subPage == SUBPAGE_WIFI)
@@ -473,10 +473,6 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     arlsDisableGammaCorrection = request->hasArg(F("RG"));
     t = request->arg(F("WO")).toInt();
     if (t >= -255  && t <= 255) arlsOffset = t;
-    ddpSmoothingEnabled = request->hasArg(F("SM"));
-    t = request->arg(F("SMS")).toInt();
-    if (t >= 1 && t <= DDP_SMOOTHING_MAX_SPEED) ddpSmoothingSpeed = t;
-
 #ifdef WLED_ENABLE_DMX_INPUT
     dmxInputTransmitPin = request->arg(F("IDMT")).toInt();
     dmxInputReceivePin = request->arg(F("IDMR")).toInt();
@@ -529,6 +525,14 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     t = request->arg(F("BD")).toInt();
     if (t >= 96 && t <= 15000) serialBaud = t;
     updateBaudRate(serialBaud *100);
+  }
+
+  //DDP smoothing (Config landing page)
+  if (subPage == SUBPAGE_DDP)
+  {
+    ddpSmoothingEnabled = request->hasArg(F("SM"));
+    int t = request->arg(F("SMS")).toInt();
+    if (t >= 1 && t <= DDP_SMOOTHING_MAX_SPEED) ddpSmoothingSpeed = t;
   }
 
   //TIME

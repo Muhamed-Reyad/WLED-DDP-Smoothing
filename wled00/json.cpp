@@ -458,6 +458,11 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
     }
   }
 
+  // DDP smoothing runtime control via /json (persisted settings are in /json/cfg)
+  if (!root[F("ddpSmoothing")].isNull()) ddpSmoothingEnabled = getBoolVal(root[F("ddpSmoothing")], ddpSmoothingEnabled);
+  int ddpSms = root[F("ddpSmoothingSpeed")] | -1;
+  if (ddpSms >= 1 && ddpSms <= DDP_SMOOTHING_MAX_SPEED) ddpSmoothingSpeed = ddpSms;
+
   int it = 0;
   JsonVariant segVar = root["seg"];
   if (!segVar.isNull()) {
@@ -674,6 +679,8 @@ void serializeState(JsonObject root, bool forPreset, bool includeBri, bool segme
     udpn[F("rgrp")] = receiveGroups;
 
     root[F("lor")] = realtimeOverride;
+    root[F("ddpSmoothing")] = ddpSmoothingEnabled;
+    root[F("ddpSmoothingSpeed")] = ddpSmoothingSpeed;
   }
 
   root[F("mainseg")] = strip.getMainSegmentId();

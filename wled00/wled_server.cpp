@@ -752,6 +752,7 @@ void serveSettings(AsyncWebServerRequest* request, bool post) {
     else if (url.indexOf(  "2D")    > 0) subPage = SUBPAGE_2D;
 #endif
     else if (url.indexOf(F("pins")) > 0) subPage = SUBPAGE_PINS;
+    else if (url.indexOf(F("ddp"))  > 0) subPage = SUBPAGE_DDP;
     else if (url.indexOf(F("lock")) > 0) subPage = SUBPAGE_LOCK;
   }
   else if (url.indexOf("/update") >= 0) subPage = SUBPAGE_UPDATE; // update page, for PIN check
@@ -795,6 +796,7 @@ void serveSettings(AsyncWebServerRequest* request, bool post) {
 #ifndef WLED_DISABLE_2D
       case SUBPAGE_2D     : strcpy_P(s, PSTR("2D")); break;
 #endif
+      case SUBPAGE_DDP    : strcpy_P(s, PSTR("DDP smoothing")); break;
       case SUBPAGE_PINREQ : strcpy_P(s, correctPIN ? PSTR("PIN accepted") : PSTR("PIN rejected")); break;
     }
 
