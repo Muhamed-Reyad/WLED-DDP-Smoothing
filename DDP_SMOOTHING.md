@@ -15,11 +15,13 @@ that the strip snaps between. The feature lets the device *smooth* that motion:
 - Incoming DDP pixels are intercepted **before** they are written to the strip and
   stored in a single RGBW **target** plane.
 - `ddpSmoothLoop()` — driven from the main loop — runs on a **fixed 20 ms tick**
-  (matching the source's ~50 fps capture cadence) and decays a separate RGBW
-  **current** plane toward the target with one exponential blend step per tick:
+  (matching the source's ~50 fps capture cadence) and decays the pixels currently
+  shown on the strip toward the target with one exponential blend step per tick:
   ```
-  current' = current + (target - current) * speed / 256
+  out = current + (target - current) * speed / 256
   ```
+  "current" is read back from the strip's own pixel buffer, so no second frame
+  plane is needed and the result is written straight back to the strip.
 - `speed` (the `ddpSmoothingSpeed` setting, 1–255, default 80) controls how much of
   the remaining gap is erased per tick. At `speed=80`, 80/256 = **31.25%** of the
   gap closes on every tick — i.e. roughly `0.6875^n` of the gap remains after *n*
@@ -48,14 +50,17 @@ With smoothing enabled, `handleDDPPacket()` does **not** touch the strip. Instea
 
 ```
 handleDDPPacket()
-    ├─ ddpSmoothStore(i, r, g, b, w)   → writes into the target plane
+    ├─ ddpSmoothStoreBatch(...)         → writes the packet's pixels into the target plane
     └─ (on PUSH) ddpSmoothFrameDone()   → flags that a complete frame is available
 
 main loop → ddpSmoothLoop() (called from handleNotifications())
-    ├─ first frame: copies the target plane onto the strip directly (no black screen)
-    └─ every 20 ms tick: one decay step  current' = current + (target-current)*speed/256
-       written back into the current plane and onto the strip through setRealtimePixel()
+    ├─ first frame: paints the target plane onto the strip directly (no black screen)
+    └─ every 20 ms tick: reads the currently displayed strip pixels, blends one
+       exponential step toward the target and writes them back via setRealtimePixel()
 ```
+
+When smoothing is disabled, overridden, or DDP realtime ends, the target plane is
+freed (`ddpSmoothMaybeRelease()`) so the heap returns to effects.
 
 Rendering uses the exact same per-LED addressing as the original direct path
 (`setRealtimePixel(i, ...)`, i.e. index `i + arlsOffset`), which means:
@@ -92,7 +97,8 @@ to be "committed" or locked, and no history is kept.
 
 | File | Change |
 |------|--------|
-| `wled00/e131.cpp` | Smoothing engine: `ddpSmoothEnsureBuffers()`, `ddpSmoothStore()`, `ddpSmoothFrameDone()`, `ddpSmoothRenderDecay()`, `ddpSmoothLoop()`; two-plane (current/target) exponential-decay model; integration into `handleDDPPacket()` |
+| `wled00/e131.cpp` | Smoothing engine: `ddpSmoothEnsureBuffers()`, `ddpSmoothStoreBatch()`, `ddpSmoothFrameDone()`, `ddpSmoothRenderDecay()`, `ddpSmoothLoop()`, `ddpSmoothMaybeRelease()`; single target plane + strip-pixel readback exponential-decay model; integration into `handleDDPPacket()` |
+| `wled00/FX.h` | Added public `Segment::getRawPixelColor()` for the `useMainSegmentOnly` readback path |
 | `wled00/udp.cpp` | Call `ddpSmoothLoop()` from `handleNotifications()` (after the realtime-timeout check) |
 | `wled00/wled.h` | New globals `ddpSmoothingEnabled`, `ddpSmoothingSpeed`; macros `DDP_SMOOTHING_DEFAULT_SPEED` (80), `DDP_SMOOTHING_MAX_SPEED` (255) |
 | `wled00/fcn_declare.h` | Declares `bool ddpSmoothLoop()` |
@@ -127,21 +133,26 @@ to be "committed" or locked, and no history is kept.
 
 ## 5. Memory strategy & ESP8266 trade-offs
 
-The engine uses two RGBW planes of the strip length, allocated with a single
-contiguous `d_malloc()` on the **first received DDP packet after the feature is
-enabled**:
+The engine uses a single RGBW target plane of the strip length, allocated with
+`d_malloc()` on the first received DDP packet after smoothing becomes active:
 
 ```cpp
-alloc = strip.getLengthTotal() * 4 * 2   // current + target plane, RGWB per LED
+alloc = strip.getLengthTotal() * 4   // one target plane, RGBW per LED
 ```
 
-- Footprint while active ≈ **8 bytes per LED** (e.g. 222 LEDs ≈ 1.8 KB) — far
-  smaller than the previous ring design's ~64 B/LED.
+- Footprint while active ≈ **4 bytes per LED** (e.g. 222 LEDs ≈ 0.9 KB). The
+  decayed "current" state lives in the strip's existing pixel buffer and is read
+  back each tick, so no second frame plane is required.
 - If allocation fails, the feature silently degrades to the stock direct-render path
   (no crash, no further retry until the strip length changes).
-- The planes are **kept allocated** while the session runs (reset each boot). This
-  avoids free/realloc churn during enable/disable toggles — which would otherwise
-  fragment the heap.
+- The plane is **freed** (`ddpSmoothMaybeRelease()`) as soon as smoothing is
+  disabled, a realtime override takes over, or DDP realtime ends, returning the
+  heap to effects. This directly helps avoid ESP8266 `error 8` ("effect RAM
+  depleted") after streaming: while DDP is inactive, no smoothing memory remains
+  allocated.
+- ESP8266 has no 1-byte atomic-exchange in its toolchain, so the allocation/release
+  spin lock is compiled only for ESP32 (dual-core async task); ESP8266 network
+  callbacks are cooperative and cannot preempt the main loop.
 
 ### CPU trade-off (ESP8266)
 
@@ -160,12 +171,16 @@ MHz ESP8266 core because:
    `wled00/e131.cpp` (protocol parsing) and `wled00/udp.cpp`
    (`handleNotifications()`, realtime lock/show). Plan accordingly when porting.
 2. **DDP arrives on an async task.** `ESPAsyncE131::parsePacket()` is an `AsyncUDP`
-   callback, so `handleDDPPacket` runs off the main loop. The async task only writes
-   the target plane + `ddpSmoothGotFrame`; the main loop only reads the target plane
-   and writes the current plane. Byte-at-a-time access may tear, but the worst case
+   callback, so `handleDDPPacket` runs off the main loop (on a separate task on
+   ESP32). The async task writes the target plane; the main loop reads it while
+   writing the strip. Byte-at-a-time overlap may tear a pixel, but the worst case
    is one transient blend artifact corrected by the next tick — never a crash.
-3. **The two painters never contend on the same buffer**, so no mutex is required —
-   same concurrency model WLED already uses for `_pixels`.
+3. **Buffer lifetime is protected** by a small `std::atomic` spin lock (ESP32 only).
+   Lock sections are microsecond-scale (packet store, tick render, alloc/release)
+   and never call `delay()`/`yield()`. The lock prevents a release/reallocation from
+   racing with a store or render; normal pixel blending itself is lock-protected on
+   the same terms. On ESP8266 callbacks are cooperative, so the guard compiles to an
+   empty struct.
 4. **Sequence tracking must be preserved.** With smoothing active the push event is
    consumed by `ddpSmoothFrameDone()`, but `e131LastSequenceNumber[]` is still
    updated so the existing out-of-sequence rejection keeps working.
@@ -193,11 +208,17 @@ MHz ESP8266 core because:
   `wled00/html_settings.h`; these generated headers must never be hand-edited).
 - `npm test` — `node --test` passes.
 - `pio run -e esp32dev` — **SUCCESS**:
-  ```
-  RAM:   [==        ]  25.0% (used 81856 bytes from 327680 bytes)
-  Flash: [========  ]  82.7% (used 1300309 bytes from 1572864 bytes)
-  ```
   Output: `build_output\release\WLED_16.0.1_ESP32.bin`
+- `pio run -e nodemcuv2_160` — **SUCCESS** (ESP8266 @ 160 MHz):
+  ```
+  RAM:   [======    ]  57.4% (used 46992 bytes from 81920 bytes)
+  Flash: [========= ]  89.3% (used 933151 bytes from 1044464 bytes)
+  ```
+  Output: `build_output\release\WLED_16.0.1_ESP8266_160.bin`
+- `pio run -e esp8266_2m_160` — **SUCCESS**:
+  Output: `build_output\release\WLED_16.0.1_ESP02_160.bin`
+- `pio run -e esp01_1m_full_160` — **SUCCESS**:
+  Output: `build_output\release\WLED_16.0.1_ESP01_160.bin`
 
 ### 7.1 Environment workaround (not a repo change)
 

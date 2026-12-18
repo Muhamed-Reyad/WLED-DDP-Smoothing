@@ -1,4 +1,7 @@
 #include "wled.h"
+#if defined(ARDUINO_ARCH_ESP32)
+#include <atomic>
+#endif
 
 #define MAX_3_CH_LEDS_PER_UNIVERSE 170
 #define MAX_4_CH_LEDS_PER_UNIVERSE 128
@@ -11,7 +14,7 @@ static void prepareArtnetPollReply(ArtPollReply *reply);
 static void sendArtnetPollReply(ArtPollReply *reply, IPAddress ipAddress, uint16_t portAddress);
 // DDP smoothing helpers (defined below handleDDPPacket)
 static bool ddpSmoothEnsureBuffers();
-static void ddpSmoothStore(uint16_t i, uint8_t r, uint8_t g, uint8_t b, uint8_t w);
+static void ddpSmoothStoreBatch(unsigned start, unsigned stop, const uint8_t* data, unsigned channels);
 static void ddpSmoothFrameDone();
 static void ddpSmoothDebugStats();
 
@@ -88,9 +91,7 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
 
   if (!realtimeOverride) {
     if (smoothing) {
-      for (unsigned i = start; i < stop; i++, c += ddpChannelsPerLed) {
-        ddpSmoothStore(i, data[c], data[c+1], data[c+2], ddpChannelsPerLed >3 ? data[c+3] : 0);
-      }
+      ddpSmoothStoreBatch(start, stop, data + c, ddpChannelsPerLed);
     } else {
       for (unsigned i = start; i < stop; i++, c += ddpChannelsPerLed) {
         setRealtimePixel(i, data[c], data[c+1], data[c+2], ddpChannelsPerLed >3 ? data[c+3] : 0);
@@ -111,48 +112,44 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
 }
 
 /*
- * DDP frame interpolation ("smoothing").
- * ======================================
+ * DDP smoothing (exponential decay).
+ * ==================================
  * When ddpSmoothingEnabled is true, incoming DDP pixel data is not written to
  * the strip immediately. Every received pixel is stored in a single RGBW
  * "target" plane. ddpSmoothLoop() - driven from the main loop - runs on a fixed
- * 20 ms tick (matching the source's ~50 fps capture cadence) and decays a
- * separate RGBW "current" plane toward that target with one per-tick
- * exponential blend step (a blend8Log-style update):
- *     current' = current + (target - current) * speed / 256
- * The result is written back into the current plane and painted on the strip, so
- * the output keeps asymptotically approaching whatever the newest target is;
- * every source frame is matched frame-for-frame with no frame dropping, no
- * sub-frame interpolation and no output lag.
+ * 20 ms tick (matching the source's ~50 fps capture cadence) and blends the
+ * currently displayed strip pixels toward that target with one exponential
+ * step per tick (a blend8Log-style update):
+ *     out = current + (target - current) * speed / 256
+ * "current" is read back from the strip's own pixel buffer (the same buffer the
+ * direct DDP path writes to), and the blended result is written straight back
+ * into it. This avoids a second frame plane: memory is only one RGBW target
+ * plane (~4 bytes per LED), allocated lazily while smoothing is active and
+ * released again as soon as smoothing is disabled, overridden or DDP realtime
+ * ends, so the heap returns to effects.
  *
- * speed (the ddpSmoothingSpeed setting, 1..255, default 80) controls how much of
- * the remaining gap is erased per tick: at speed=80, 80/256 = 31.25% of the gap
+ * speed (ddpSmoothingSpeed, 1..255, default 80) controls how much of the
+ * remaining gap is erased per tick: at speed=80, 80/256 = 31.25% of the gap
  * closes on every tick, i.e. roughly (0.6875)^n remains after n ticks - a
  * classic exponential decay curve. This is perceptually very different from a
  * linear ramp: motion starts fast and settles into the new value quickly, which
  * is what reads as smooth for ambient/backlight capture.
  *
- * Threading: handleDDPPacket() runs on the UDP async task and only touches the
- * target plane and the flag ddpSmoothGotFrame; ddpSmoothLoop() runs on the main
- * loop and only reads the target plane while writing the current plane and the
- * strip. Per-channel byte accesses may be torn across the two sides, but the
- * worst that produces is a one-tick transient blend artifact that the next tick
- * corrects - never a crash or persistent corruption. No mutex is therefore
- * needed; the two painters never write the same buffer.
- *
- * Memory: two RGBW planes of the strip length (~8 bytes per LED while active),
- * allocated lazily only while the feature is enabled. Allocation failure degrades
- * gracefully to the default direct-render behaviour.
+ * Threading: handleDDPPacket() runs on the UDP async task and writes the target
+ * plane; ddpSmoothLoop() runs on the main loop and reads it while writing the
+ * strip. Buffer allocation/release and pointer lifetime are protected by a tiny
+ * atomic spin lock (sections are microsecond-scale and never call yield/delay).
+ * Per-channel byte reads may still observe a pixel mid-update, which is benign:
+ * the worst outcome is a one-tick blend artifact corrected by the next tick.
  */
 #define DDP_SMOOTH_TICK_MS 20  // fixed millisecond cadence of one blend tick (matches the source's 20 ms capture timer)
 
-static uint8_t  *ddpSmoothCurr    = nullptr;   // displayed/decayed RGBW state (written by the main loop)
 static uint8_t  *ddpSmoothTarget  = nullptr;   // latest received source frame, RGBW (written by the async task)
-static uint16_t  ddpSmoothBufLen  = 0;         // number of LEDs one plane can hold
-static uint16_t  ddpSmoothReqLen  = 0;         // strip length the buffers were sized for
+static uint16_t  ddpSmoothBufLen  = 0;         // number of LEDs the target plane holds
+static uint16_t  ddpSmoothReqLen  = 0;         // strip length the plane was sized for
 static bool      ddpSmoothAllocFailed = false; // no more retries until length changes
 
-static bool      ddpSmoothGotFrame  = false;   // at least one source frame has been received (written by the async task)
+static bool      ddpSmoothGotFrame  = false;   // at least one source frame has been received
 static bool      ddpSmoothHaveShown = false;   // at least one frame has been put on the strip
 static uint32_t  ddpSmoothLastTick  = 0;       // millis() of the previous blend tick
 
@@ -161,23 +158,63 @@ static uint32_t  ddpSmoothRenderedFrames = 0; // frames actually shown
 static uint32_t  ddpSmoothSkippedLevels  = 0; // 20 ms ticks dropped because the main loop could not keep up
 static uint32_t  ddpSmoothStatsLastMs    = 0; // millis() of the last stats printout
 
+// Tiny spin lock protecting target-plane lifetime (allocation/release vs. the
+// per-packet store and per-tick render). Lock sections are microseconds long and
+// never call delay()/yield(), so spinning on the other core/task is safe.
+// ESP8266 is single-core and runs network callbacks cooperatively from the cont
+// context, never concurrently with loop(), so no lock is needed (and its
+// toolchain lacks 1-byte atomic exchange).
+#if defined(ARDUINO_ARCH_ESP32)
+static std::atomic<bool> ddpSmoothLockBusy{false};
+struct DdpSmoothLockGuard {
+  DdpSmoothLockGuard() { while (ddpSmoothLockBusy.exchange(true, std::memory_order_acquire)) { } }
+  ~DdpSmoothLockGuard() { ddpSmoothLockBusy.store(false, std::memory_order_release); }
+};
+#else
+struct DdpSmoothLockGuard {};
+#endif
+
+// Reset per-session render state. Caller must hold the smoothing lock.
 static void ddpSmoothReset() {
   ddpSmoothHaveShown = false;
   ddpSmoothLastTick  = 0;
+  ddpSmoothGotFrame  = false;
 }
 
-// (Re)allocate the current/target planes to match the current strip length.
-// Both planes share one contiguous allocation so a single d_malloc/d_free pair
-// is enough. Returns true if usable, false (degrading to direct render) otherwise.
+// Free the target plane and reset all state. Caller must hold the smoothing lock.
+static void ddpSmoothReleaseLocked() {
+  if (ddpSmoothTarget) {
+    d_free(ddpSmoothTarget);
+    ddpSmoothTarget = nullptr;
+  }
+  ddpSmoothBufLen = 0;
+  ddpSmoothReqLen = 0;
+  ddpSmoothAllocFailed = false;
+  ddpSmoothReset();
+}
+
+// Release the target plane when smoothing is no longer needed (disabled, DDP
+// realtime ended, or a realtime override is active). The condition is checked
+// under the lock so a concurrently starting DDP packet (which sets realtimeMode
+// before allocating) cannot have its fresh buffer freed here.
+static void ddpSmoothMaybeRelease() {
+  DdpSmoothLockGuard lock;
+  if (ddpSmoothingEnabled && realtimeMode == REALTIME_MODE_DDP && !realtimeOverride) return;
+  ddpSmoothReleaseLocked();
+}
+
+// (Re)allocate the target plane to match the current strip length.
+// Returns true if usable, false (degrading to direct render) otherwise.
 static bool ddpSmoothEnsureBuffers() {
+  DdpSmoothLockGuard lock;
   uint16_t total = strip.getLengthTotal();
   if (total == 0) return false;
-  if (ddpSmoothCurr && ddpSmoothBufLen >= total) {
+  if (ddpSmoothTarget && ddpSmoothBufLen >= total) {
     ddpSmoothReqLen = total;
     return true;
   }
   if (ddpSmoothAllocFailed && ddpSmoothReqLen >= total) return false; // do not hammer the heap
-  size_t alloc = (size_t)total * 4 * 2; // RGBW bytes per LED, current + target plane
+  size_t alloc = (size_t)total * 4; // one RGBW target plane
   uint8_t *newBuf = (uint8_t*) d_malloc(alloc);
   if (!newBuf) {
     ddpSmoothReqLen = total;
@@ -185,9 +222,8 @@ static bool ddpSmoothEnsureBuffers() {
     return false;
   }
   memset(newBuf, 0, alloc);
-  d_free(ddpSmoothCurr);
-  ddpSmoothCurr   = newBuf;
-  ddpSmoothTarget = newBuf + (size_t)total * 4;
+  d_free(ddpSmoothTarget);
+  ddpSmoothTarget = newBuf;
   ddpSmoothBufLen = total;
   ddpSmoothReqLen = total;
   ddpSmoothAllocFailed = false;
@@ -198,7 +234,8 @@ static bool ddpSmoothEnsureBuffers() {
 // Realtime listener: called from handleDDPPacket() for every received pixel while
 // smoothing is enabled. Stores the data in the target plane, using the same LED
 // addressing that setRealtimePixel() would use, so rendering can reproduce it.
-static void ddpSmoothStore(uint16_t i, uint8_t r, uint8_t g, uint8_t b, uint8_t w) {
+// Unlocked helper; the batch wrapper acquires the lock once per packet.
+static void ddpSmoothStoreLocked(uint16_t i, uint8_t r, uint8_t g, uint8_t b, uint8_t w) {
   if (!ddpSmoothTarget || i >= ddpSmoothBufLen) return;
   int pix = (int)i + arlsOffset; // same mapping as setRealtimePixel()
   if (pix < 0 || pix >= (int)ddpSmoothBufLen) return; // outside the visible strip
@@ -209,83 +246,108 @@ static void ddpSmoothStore(uint16_t i, uint8_t r, uint8_t g, uint8_t b, uint8_t 
   ddpSmoothTarget[p+3] = w;
 }
 
+// Store all pixels of one received DDP packet into the target plane under a
+// single lock acquisition.
+static void ddpSmoothStoreBatch(unsigned start, unsigned stop, const uint8_t* data, unsigned channels) {
+  DdpSmoothLockGuard lock;
+  if (!ddpSmoothTarget) return;
+  unsigned idx = 0;
+  for (unsigned i = start; i < stop; i++, idx += channels) {
+    ddpSmoothStoreLocked(i, data[idx], data[idx+1], data[idx+2], channels > 3 ? data[idx+3] : 0);
+  }
+}
+
 // Realtime listener: called from handleDDPPacket() when a push frame arrives.
 // Marks that at least one complete source frame is available so the main loop
 // can start rendering. There is nothing else to commit: every pixel is already
 // in the target plane, which is simply overwritten by the following frames.
 static void ddpSmoothFrameDone() {
-  ddpSmoothGotFrame = true;
+  DdpSmoothLockGuard lock;
+  if (ddpSmoothTarget) ddpSmoothGotFrame = true;
 }
 
-// Render one exponential-decay step: blend each channel of the current plane one
-// tick toward the target plane and paint the result on the strip, also writing
-// it back into the current plane so the decay continues across ticks. Pure
-// integer math (a blend8Log-style update), safe on the 80/160 MHz ESP8266 core:
+// Blend the currently displayed strip pixels one exponential step toward the
+// target plane. Caller must hold the smoothing lock and ensure ddpSmoothTarget
+// is non-null; strip.show()/trigger() is performed by the caller after unlocking.
+// Pure integer math (a blend8Log-style update), safe on the 80/160 MHz ESP8266:
 //     out = current + (target - current) * speed / 256
-// (target - current) may be negative, so the product uses a signed 32-bit value
-// and an arithmetic right shift before being added back; the final value is
-// clamped to 0..255 for display and for the running state.
+// "current" is read from the strip's pixel buffer at the same addressing index
+// that setRealtimePixel() writes to. (target - current) may be negative, so the
+// product uses a signed 32-bit value and an arithmetic right shift before being
+// added back; the NOTE below keeps the shift on only the delta product.
 static void ddpSmoothRenderDecay() {
-  if (!ddpSmoothCurr || !ddpSmoothTarget) return;
   uint32_t speed = ddpSmoothingSpeed;
   if (speed < 1)  speed = 1;
   if (speed > DDP_SMOOTHING_MAX_SPEED) speed = DDP_SMOOTHING_MAX_SPEED;
+  const bool mainOnly = useMainSegmentOnly;
+  Segment &mainSeg = strip.getMainSegment();
   for (uint16_t i = 0; i < ddpSmoothBufLen; i++) {
+    int pix = (int)i + arlsOffset;
+    uint32_t cur = 0;
+    if (mainOnly) {
+      if (!mainSeg.isActive() || pix < 0 || (unsigned)pix >= mainSeg.length()) continue;
+      cur = mainSeg.getRawPixelColor(pix);
+    } else {
+      if (pix < 0 || (unsigned)pix >= strip.getLengthTotal()) continue;
+      cur = strip.getPixelColorNoMap((unsigned)pix);
+    }
     uint16_t p = i * 4;
     // NOTE the shift must only apply to the delta product, not to the whole
     // sum: (curr + delta*speed) >> 8 would progressively erase `current`.
-    uint8_t r = (uint8_t)(ddpSmoothCurr[p]   + ((((int32_t)ddpSmoothTarget[p]   - ddpSmoothCurr[p])   * (int32_t)speed) >> 8));
-    uint8_t g = (uint8_t)(ddpSmoothCurr[p+1] + ((((int32_t)ddpSmoothTarget[p+1] - ddpSmoothCurr[p+1]) * (int32_t)speed) >> 8));
-    uint8_t b = (uint8_t)(ddpSmoothCurr[p+2] + ((((int32_t)ddpSmoothTarget[p+2] - ddpSmoothCurr[p+2]) * (int32_t)speed) >> 8));
-    uint8_t w = (uint8_t)(ddpSmoothCurr[p+3] + ((((int32_t)ddpSmoothTarget[p+3] - ddpSmoothCurr[p+3]) * (int32_t)speed) >> 8));
-    ddpSmoothCurr[p]   = r;
-    ddpSmoothCurr[p+1] = g;
-    ddpSmoothCurr[p+2] = b;
-    ddpSmoothCurr[p+3] = w;
+    uint8_t r = (uint8_t)(R(cur) + ((((int32_t)ddpSmoothTarget[p]   - R(cur)) * (int32_t)speed) >> 8));
+    uint8_t g = (uint8_t)(G(cur) + ((((int32_t)ddpSmoothTarget[p+1] - G(cur)) * (int32_t)speed) >> 8));
+    uint8_t b = (uint8_t)(B(cur) + ((((int32_t)ddpSmoothTarget[p+2] - B(cur)) * (int32_t)speed) >> 8));
+    uint8_t w = (uint8_t)(W(cur) + ((((int32_t)ddpSmoothTarget[p+3] - W(cur)) * (int32_t)speed) >> 8));
     setRealtimePixel(i, r, g, b, w);
   }
-  if (useMainSegmentOnly) strip.trigger();
-  else                    strip.show();
 }
 
 // Main-loop driver (called from handleNotifications()). Runs the exponential
 // decay at a fixed 20 ms tick. While no source frame has arrived yet it does
-// nothing; the first received frame is copied onto the strip directly (so the
-// screen is not black on startup), then every tick after that blends the current
-// plane one step toward the target plane until a newer frame replaces it.
+// nothing; the first received frame is painted onto the strip directly (so the
+// screen is not black on startup), then every tick after that blends the strip
+// pixels one step toward the target plane until a newer frame replaces it.
+// When smoothing is not active the target plane is freed so effects get the heap.
 bool ddpSmoothLoop() {
   if (!ddpSmoothingEnabled || realtimeMode != REALTIME_MODE_DDP || realtimeOverride) {
-    ddpSmoothReset();
+    ddpSmoothMaybeRelease();
     return false;
   }
-  if (!ddpSmoothCurr || !ddpSmoothTarget) return false;
 
   uint32_t now = millis();
-
-  if (!ddpSmoothHaveShown) {
-    // first visibility: paint the first received frame directly to avoid a black screen
-    if (!ddpSmoothGotFrame) return false;
-    memcpy(ddpSmoothCurr, ddpSmoothTarget, (size_t)ddpSmoothBufLen * 4);
-    ddpSmoothHaveShown = true;
-    ddpSmoothLastTick = now;
-    for (uint16_t i = 0; i < ddpSmoothBufLen; i++) {
-      uint16_t p = i * 4;
-      setRealtimePixel(i, ddpSmoothCurr[p], ddpSmoothCurr[p+1], ddpSmoothCurr[p+2], ddpSmoothCurr[p+3]);
+  bool rendered = false;
+  {
+    DdpSmoothLockGuard lock;
+    if (ddpSmoothTarget) {
+      if (!ddpSmoothHaveShown) {
+        // first visibility: paint the first received frame directly to avoid a black screen
+        if (ddpSmoothGotFrame) {
+          for (uint16_t i = 0; i < ddpSmoothBufLen; i++) {
+            uint16_t p = i * 4;
+            setRealtimePixel(i, ddpSmoothTarget[p], ddpSmoothTarget[p+1], ddpSmoothTarget[p+2], ddpSmoothTarget[p+3]);
+          }
+          ddpSmoothHaveShown = true;
+          ddpSmoothLastTick = now;
+          ddpSmoothRenderedFrames++;
+          rendered = true;
+        }
+      } else {
+        uint32_t elapsed = now - ddpSmoothLastTick;
+        if (elapsed >= DDP_SMOOTH_TICK_MS) { // tick boundary reached
+          if (elapsed < 10000u) { // loop could not keep up with the tick cadence
+            ddpSmoothSkippedLevels += elapsed / DDP_SMOOTH_TICK_MS - 1;
+          }
+          ddpSmoothLastTick = now;
+          ddpSmoothRenderDecay();
+          ddpSmoothRenderedFrames++;
+          rendered = true;
+        }
+      }
     }
-    if (useMainSegmentOnly) strip.trigger();
-    else                    strip.show();
-    ddpSmoothRenderedFrames++;
-    return true;
   }
-
-  if (now - ddpSmoothLastTick < DDP_SMOOTH_TICK_MS) return false; // not a tick boundary yet
-  uint32_t elapsed = now - ddpSmoothLastTick;
-  if (elapsed > DDP_SMOOTH_TICK_MS && elapsed < 10000u) { // loop could not keep up with the tick cadence
-    ddpSmoothSkippedLevels += elapsed / DDP_SMOOTH_TICK_MS - 1;
-  }
-  ddpSmoothLastTick = now;
-  ddpSmoothRenderDecay();
-  ddpSmoothRenderedFrames++;
+  if (!rendered) return false;
+  if (useMainSegmentOnly) strip.trigger();
+  else                    strip.show();
   ddpSmoothDebugStats();
   return true;
 }
