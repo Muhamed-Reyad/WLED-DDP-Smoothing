@@ -12,6 +12,8 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen);
 static void handleArtnetPollReply(IPAddress ipAddress);
 static void prepareArtnetPollReply(ArtPollReply *reply);
 static void sendArtnetPollReply(ArtPollReply *reply, IPAddress ipAddress, uint16_t portAddress);
+// Raw DDP receive counter (incremented by handleDDPPacket on each valid PUSH frame).
+static volatile uint32_t ddpRxFrameCount = 0;
 // DDP smoothing helpers (defined below handleDDPPacket)
 static bool ddpSmoothEnsureBuffers();
 static void ddpSmoothStoreBatch(unsigned start, unsigned stop, const uint8_t* data, unsigned channels);
@@ -82,6 +84,8 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     DEBUG_PRINTLN(F("DDP packet data bounds exceeded, rejecting."));
     return;
   }
+
+  if (push) ddpRxFrameCount++; // raw DDP frame rate counter (before smoothing, counts completed frames)
 
   if (realtimeMode != REALTIME_MODE_DDP) ddpSeenPush = false; // just starting, no push yet
   realtimeLock(realtimeTimeoutMs, REALTIME_MODE_DDP);
@@ -157,6 +161,14 @@ static uint32_t  ddpSmoothLastTick  = 0;       // millis() of the previous blend
 static uint32_t  ddpSmoothRenderedFrames = 0; // frames actually shown
 static uint32_t  ddpSmoothSkippedLevels  = 0; // 20 ms ticks dropped because the main loop could not keep up
 static uint32_t  ddpSmoothStatsLastMs    = 0; // millis() of the last stats printout
+
+// Raw DDP receive rate (completed PUSH frames over the wire, before smoothing).
+// incremented in handleDDPPacket() (async task), sampled once per second in the
+// main loop - one increment per frame and one division per second, negligible.
+static uint32_t  ddpRxFpsWindowStart = 0;        // millis() at start of sampling window
+static uint32_t  ddpRxFpsWindowCount = 0;        // frame counter at start of sampling window
+static uint16_t  ddpRxFps            = 0;        // frames received per second
+static bool      ddpRxFpsInit        = false;
 
 // Tiny spin lock protecting target-plane lifetime (allocation/release vs. the
 // per-packet store and per-tick render). Lock sections are microseconds long and
@@ -302,6 +314,25 @@ static void ddpSmoothRenderDecay() {
   }
 }
 
+// Update the raw DDP receive-rate measurement once per second. Called from the
+// main loop even when smoothing is disabled, so the counter always reflects
+// actual DDP frames arriving over WiFi.
+static void ddpRxFpsUpdate() {
+  uint32_t now = millis();
+  if (!ddpRxFpsInit) {
+    ddpRxFpsInit = true;
+    ddpRxFpsWindowStart = now;
+    ddpRxFpsWindowCount = ddpRxFrameCount;
+    return;
+  }
+  uint32_t elapsed = now - ddpRxFpsWindowStart;
+  if (elapsed < 1000) return;
+  uint32_t count = ddpRxFrameCount;
+  ddpRxFps = (uint16_t)(((count - ddpRxFpsWindowCount) * 1000u) / elapsed);
+  ddpRxFpsWindowCount = count;
+  ddpRxFpsWindowStart = now;
+}
+
 // Main-loop driver (called from handleNotifications()). Runs the exponential
 // decay at a fixed 20 ms tick. While no source frame has arrived yet it does
 // nothing; the first received frame is painted onto the strip directly (so the
@@ -309,6 +340,7 @@ static void ddpSmoothRenderDecay() {
 // pixels one step toward the target plane until a newer frame replaces it.
 // When smoothing is not active the target plane is freed so effects get the heap.
 bool ddpSmoothLoop() {
+  ddpRxFpsUpdate();
   if (!ddpSmoothingEnabled || realtimeMode != REALTIME_MODE_DDP || realtimeOverride) {
     ddpSmoothMaybeRelease();
     return false;
@@ -382,6 +414,11 @@ void ddpSmoothGetStats(bool& enabled, bool& active, uint32_t& rendered, uint32_t
   ddpSmoothSkippedLevels  = 0;
   rendered = r;
   skipped  = s;
+}
+
+// Return raw DDP frames received per second (over WiFi, before smoothing).
+uint16_t ddpGetFps() {
+  return ddpRxFps;
 }
 
 //E1.31 and Art-Net protocol support

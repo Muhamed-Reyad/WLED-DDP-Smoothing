@@ -681,6 +681,7 @@ void serializeState(JsonObject root, bool forPreset, bool includeBri, bool segme
     root[F("lor")] = realtimeOverride;
     root[F("ddpSmoothing")] = ddpSmoothingEnabled;
     root[F("ddpSmoothingSpeed")] = ddpSmoothingSpeed;
+    root[F("ddpFps")] = ddpGetFps(); // raw DDP frames received per second over WiFi
   }
 
   root[F("mainseg")] = strip.getMainSegmentId();
@@ -732,6 +733,7 @@ void serializeInfo(JsonObject root)
   leds[F("ddpActive")] = ddpSmoothActive; // actively interpolating right now
   leds[F("ddpRendered")] = ddpSmoothRendered;
   leds[F("ddpSkipped")] = ddpSmoothSkipped;
+  leds[F("ddpFps")] = ddpGetFps(); // raw DDP frames received per second over WiFi
   //leds[F("actseg")] = strip.getActiveSegmentsNum();
   //leds[F("seglock")] = false; //might be used in the future to prevent modifications to segment config
   leds[F("bootps")] = bootPreset;

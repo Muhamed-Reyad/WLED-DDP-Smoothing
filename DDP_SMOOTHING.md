@@ -281,4 +281,10 @@ build needed):
   ddpSmooth:   true/false   ← smoothing engine engaged right now (frame shown while DDP streaming)
   ddpRendered: N            ← decay frames actually shown since last poll (≈ rate/s)
   ddpSkipped:  M            ← 20 ms ticks dropped (main loop too busy)
+  ddpFps:      N            ← raw DDP frames received per second over WiFi (before smoothing)
 ```
+
+`ddpFps` is also shown as **DDP FPS** on the Info page, next to Average FPS, and
+is included in the `/json` state response as `ddpFps`. It counts completed DDP
+PUSH frames in `handleDDPPacket()` (one increment per frame) and is averaged once
+per second in the main loop — negligible overhead.
