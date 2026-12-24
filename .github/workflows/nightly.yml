@@ -34,6 +34,22 @@ jobs:
           output: CHANGELOG_NIGHTLY.md
           # Exclude issues that were closed without resolution from changelog
           excludeLabels: 'stale,wontfix,duplicate,invalid,external,question,use-as-is,not_planned'
+      - name: Mark standard Lumiro image in changelog
+        run: |
+          {
+            echo '## Lumiro shipped image (standard)'
+            echo ''
+            echo '**Standard shipped image:** `WLED_16.0.1_ESP8266_160.bin` (`nodemcuv2_160`, NodeMCU v2-style ESP8266 @ 160 MHz, 4 MB).'
+            echo ''
+            echo 'Alternate / spare board builds: `WLED_16.0.1_ESP02_160.bin` (`esp8266_2m_160`, 2 MB), `WLED_16.0.1_ESP01_160.bin` (`esp01_1m_full_160`, 1 MB).'
+            echo ''
+            echo 'Factory defaults on the standard image: WS2812B RGB, GRB, GPIO2 (D4), ABL 4500 mA, name `Lumiro LED`, mDNS `lumiro-led-xxxx`.'
+            echo ''
+            echo '---'
+            echo ''
+            cat CHANGELOG_NIGHTLY.md
+          } > CHANGELOG_NIGHTLY.tmp
+          mv CHANGELOG_NIGHTLY.tmp CHANGELOG_NIGHTLY.md
       - name: Update Nightly Release
         uses: andelf/nightly-release@5834076edc55cc05975561c9722043f072ac5c26
         env:

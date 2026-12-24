@@ -81,8 +81,17 @@ smoothing is disabled). As soon as DDP stops and WLED's realtime timeout expires
 (`exitRealtime()`), normal effects and `realtimeOverride` behavior return.
 Factory default remains `realtimeOverride = REALTIME_OVERRIDE_NONE` (off).
 
-## Pending factory configuration
+## Factory defaults (shipped product image)
 
-The factory LED output defaults required by the handoff (LED type, GPIO pin,
-colour order, power/current limit) are not yet specified in this repository.
-Provide those values to bake them into the shipped firmware defaults.
+- Standard shipped image: `nodemcuv2_160` → `WLED_16.0.1_ESP8266_160.bin`.
+  Alternate/spare builds: `WLED_16.0.1_ESP02_160.bin` (2 MB) and
+  `WLED_16.0.1_ESP01_160.bin` (1 MB).
+- LED type: WS2812B / 5 V addressable RGB (`TYPE_WS2812_RGB`, not RGBW).
+- Colour order: GRB (`COL_ORDER_GRB`).
+- Data pin: GPIO2 / D4 (`DEFAULT_LED_PIN 2` on ESP8266) — verify against the
+  cased harness wiring before factory flashing.
+- ABL: enabled at **4500 mA** (`ABL_MILLIAMPS_DEFAULT 4500`) for the S-25-5
+  5 V 25 W supply.
+- LED count default: WLED default safe count (30); Lumiro pushes the actual
+  10–512 count through `/lumiro/config`.
+- Name / mDNS defaults: `Lumiro LED` / `lumiro-led-xxxx`.
