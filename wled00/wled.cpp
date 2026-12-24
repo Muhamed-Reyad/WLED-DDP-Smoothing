@@ -62,6 +62,7 @@ void WLED::loop()
   handleIR();        // 2nd call to function needed for ESP32 to return valid results -- should be good for ESP8266, too
   #endif
   handleConnection();
+  lumiroLoop();
   #ifdef WLED_ENABLE_ADALIGHT
   handleSerial();
   #endif
@@ -106,7 +107,7 @@ void WLED::loop()
   #ifdef WLED_DEBUG
   stripMillis = millis();
   #endif
-  if (!realtimeMode || realtimeOverride || (realtimeMode && useMainSegmentOnly))  // block stuff if WARLS/Adalight is enabled
+  if (!realtimeMode || (realtimeOverride && realtimeMode != REALTIME_MODE_DDP) || (realtimeMode && useMainSegmentOnly))  // block stuff if WARLS/Adalight is enabled (DDP has priority over override)
   {
     if (apActive) dnsServer.processNextRequest();
     #ifdef WLED_ENABLE_AOTA
@@ -482,6 +483,7 @@ void WLED::setup()
   }
   DEBUG_PRINTLN(F("Reading config"));
   bool needsCfgSave = deserializeConfigFromFS();
+  lumiroSetup();
   DEBUG_PRINTF_P(PSTR("heap %u\n"), getFreeHeapSize());
 
 #if defined(STATUSLED) && STATUSLED>=0
@@ -532,8 +534,11 @@ void WLED::setup()
   }
   #endif
 
-  // fill in unique mdns default
-  if (strcmp(cmDNS, DEFAULT_MDNS_NAME) == 0) sprintf_P(cmDNS, PSTR("wled-%*s"), 6, escapedMac.c_str() + 6);
+  // fill in unique mdns default (Lumiro: lumiro-led-XXXX, last 4 MAC hex lowercase)
+  if (strcmp(cmDNS, DEFAULT_MDNS_NAME) == 0) {
+    size_t mlen = strlen(escapedMac.c_str());
+    sprintf_P(cmDNS, PSTR("lumiro-led-%*s"), 4, escapedMac.c_str() + (mlen >= 4 ? mlen - 4 : 0));
+  }
 #ifndef WLED_DISABLE_MQTT
   if (mqttDeviceTopic[0] == 0) sprintf_P(mqttDeviceTopic, PSTR("wled/%*s"), 6, escapedMac.c_str() + 6);
   if (mqttClientID[0] == 0)    sprintf_P(mqttClientID, PSTR("WLED-%*s"), 6, escapedMac.c_str() + 6);
@@ -880,6 +885,7 @@ void WLED::initInterfaces()
 
 void WLED::handleConnection()
 {
+  if (lumiroHoldConnection()) return; // keep setup AP alive for the provision response grace period
   static bool scanDone = true;
   static byte stacO = 0;
   const unsigned long now = millis();
@@ -950,21 +956,7 @@ void WLED::handleConnection()
       if (++selectedWiFi >= multiWiFi.size()) selectedWiFi = 0; // we couldn't connect, try with another network from the list
       initConnection();
     }
-    if (!apActive && now - lastReconnectAttempt > 12000 && (!wasConnected || apBehavior == AP_BEHAVIOR_NO_CONN)) {
-      if (!(apBehavior == AP_BEHAVIOR_TEMPORARY && now > WLED_AP_TIMEOUT)) {
-        DEBUG_PRINTF_P(PSTR("Not connected AP (@ %lus).\n"), nowS);
-        initAP();  // start AP only within first 5min
-      }
-    }
-    if (apActive && apBehavior == AP_BEHAVIOR_TEMPORARY && now > WLED_AP_TIMEOUT && stac == 0) { // disconnect AP after 5min if no clients connected
-      // if AP was enabled more than 10min after boot or if client was connected more than 10min after boot do not disconnect AP mode
-      if (now < 2*WLED_AP_TIMEOUT) {
-        dnsServer.stop();
-        WiFi.softAPdisconnect(true);
-        apActive = false;
-        DEBUG_PRINTF_P(PSTR("Temporary AP disabled (@ %lus).\n"), nowS);
-      }
-    }
+    // Setup / recovery AP lifecycle is managed by lumiroLoop()
   } else if (!interfacesInited) { //newly connected
     DEBUG_PRINTLN();
     DEBUG_PRINT(F("Connected! IP address: "));
@@ -984,9 +976,7 @@ void WLED::handleConnection()
 
     // shut down AP
     if (apBehavior != AP_BEHAVIOR_ALWAYS && apActive) {
-      dnsServer.stop();
-      WiFi.softAPdisconnect(true);
-      apActive = false;
+      lumiroCloseSetupAP();
       DEBUG_PRINTLN(F("Access point disabled (connected)."));
     }
   }

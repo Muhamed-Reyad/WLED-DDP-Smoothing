@@ -295,6 +295,15 @@ void setRealtimePixel(uint16_t i, byte r, byte g, byte b, byte w);
 bool ddpSmoothLoop();  // e131.cpp: render next interpolated DDP frame if one is due
 void ddpSmoothGetStats(bool& enabled, bool& active, uint32_t& rendered, uint32_t& skipped);  // e131.cpp: live smoothing diagnostics
 uint16_t ddpGetFps();  // e131.cpp: raw DDP frames received per second (before smoothing)
+
+// lumiro.cpp: Lumiro controller provisioning/config/info and setup AP lifecycle
+void lumiroSetup();
+void lumiroLoop();
+void lumiroInitServer(AsyncWebServer& server);
+void lumiroSetAPSSID();
+void lumiroCloseSetupAP();
+bool lumiroHoldConnection();
+void lumiroSerializeInfo(JsonObject root);
 void refreshNodeList();
 void sendSysInfoUDP();
 #ifndef WLED_DISABLE_ESPNOW

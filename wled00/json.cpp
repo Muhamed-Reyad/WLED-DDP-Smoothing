@@ -717,6 +717,7 @@ void serializeInfo(JsonObject root)
   root[F("release")] = releaseString;
   root[F("repo")] = repoString;
   root[F("deviceId")] = getDeviceId();
+  lumiroSerializeInfo(root);
 
   JsonObject leds = root.createNestedObject(F("leds"));
   leds[F("count")] = strip.getLengthTotal();

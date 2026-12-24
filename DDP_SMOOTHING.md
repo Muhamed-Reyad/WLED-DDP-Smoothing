@@ -138,8 +138,10 @@ to be "committed" or locked, and no history is kept.
   reboot required.
 - Disabling smoothing mid-stream returns to the stock direct-render path on the
   next packet.
-- While `realtimeOverride` is active, smoothing is suspended (so usermod/effect
-  override output is not stomped) and stock behaviour applies.
+- While DDP frames are actively arriving, DDP has priority over
+  `realtimeOverride`: both smoothing and direct DDP continue to be displayed so
+  mirroring always shows the picture. As soon as DDP stops, normal effects and
+  override behavior return. The factory default is `realtimeOverride` off.
 - When the source stops (realtime timeout), `exitRealtime()` returns the strip to
   normal effects; there is deliberately **no** extra fade-to-black path — the last
   decayed frame is simply taken over by the normal effect renderer.
@@ -159,10 +161,9 @@ alloc = strip.getLengthTotal() * 4   // one target plane, RGBW per LED
 - If allocation fails, the feature silently degrades to the stock direct-render path
   (no crash, no further retry until the strip length changes).
 - The plane is **freed** (`ddpSmoothMaybeRelease()`) as soon as smoothing is
-  disabled, a realtime override takes over, or DDP realtime ends, returning the
-  heap to effects. This directly helps avoid ESP8266 `error 8` ("effect RAM
-  depleted") after streaming: while DDP is inactive, no smoothing memory remains
-  allocated.
+  disabled or DDP realtime ends, returning the heap to effects. This directly
+  helps avoid ESP8266 `error 8` ("effect RAM depleted") after streaming: while
+  DDP is inactive, no smoothing memory remains allocated.
 - ESP8266 has no 1-byte atomic-exchange in its toolchain, so the allocation/release
   spin lock is compiled only for ESP32 (dual-core async task); ESP8266 network
   callbacks are cooperative and cannot preempt the main loop.
@@ -278,7 +279,8 @@ build needed):
 
 ```
 "ddpSmoothing" ... /json/info → leds:
-  ddpSmooth:   true/false   ← smoothing engine engaged right now (frame shown while DDP streaming)
+  ddpSmooth:   true/false   ← smoothing setting enabled
+  ddpActive:   true/false   ← DDP is actually being displayed right now (even with smoothing off or override set)
   ddpRendered: N            ← decay frames actually shown since last poll (≈ rate/s)
   ddpSkipped:  M            ← 20 ms ticks dropped (main loop too busy)
   ddpFps:      N            ← raw DDP frames received per second over WiFi (before smoothing)

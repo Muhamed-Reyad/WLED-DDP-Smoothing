@@ -678,6 +678,8 @@ void initServer()
     #endif
     handleStaticContent(request, request->url(), 404, FPSTR(CONTENT_TYPE_HTML), PAGE_404, PAGE_404_length);
   });
+
+  lumiroInitServer(server);
 }
 
 

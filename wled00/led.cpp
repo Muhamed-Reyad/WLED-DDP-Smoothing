@@ -65,7 +65,7 @@ byte scaledBri(byte in)
 
 //applies global temporary brightness (briT) to strip
 void applyBri() {
-  if (realtimeOverride || !(realtimeMode && arlsForceMaxBri))
+  if ((realtimeOverride && realtimeMode != REALTIME_MODE_DDP) || !(realtimeMode && arlsForceMaxBri))
   {
     //DEBUG_PRINTF_P(PSTR("Applying strip brightness: %d (%d,%d)\n"), (int)briT, (int)bri, (int)briOld);
     strip.setBrightness(briT);

@@ -424,7 +424,7 @@ WLED_GLOBAL byte briMultiplier _INIT(100);          // % of brightness to set (t
 
 // User Interface CONFIG
 #ifndef SERVERNAME
-WLED_GLOBAL char serverDescription[33] _INIT("WLED");  // Name of module - use default
+WLED_GLOBAL char serverDescription[33] _INIT("Lumiro LED");  // Name of module - use default
 #else
 WLED_GLOBAL char serverDescription[33] _INIT(SERVERNAME);  // use predefined name
 #endif
@@ -1031,21 +1031,7 @@ WLED_GLOBAL volatile uint8_t jsonBufferLock _INIT(0);
 
 #define WLED_CONNECTED (Network.isConnected())
 
-#ifndef WLED_AP_SSID_UNIQUE
-  #define WLED_SET_AP_SSID() do { \
-    strcpy_P(apSSID, PSTR(WLED_AP_SSID)); \
-  } while(0)
-#else
-  #define WLED_SET_AP_SSID() do { \
-    snprintf_P(\
-      apSSID, \
-      sizeof(apSSID)-1, \
-      PSTR("%s-%s"), \
-      WLED_BRAND, \
-      escapedMac.c_str()+6 \
-    ); \
-  } while(0)
-#endif
+#define WLED_SET_AP_SSID() lumiroSetAPSSID()
 
 //macro to convert F to const
 #define SET_F(x)  (const char*)F(x)

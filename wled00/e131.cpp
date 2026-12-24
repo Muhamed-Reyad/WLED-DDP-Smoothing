@@ -90,16 +90,15 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   if (realtimeMode != REALTIME_MODE_DDP) ddpSeenPush = false; // just starting, no push yet
   realtimeLock(realtimeTimeoutMs, REALTIME_MODE_DDP);
 
+  // DDP has priority over realtime override while frames are arriving (Lumiro mirroring).
   // intercept the data before it reaches the strip when smoothing is enabled
-  bool smoothing = ddpSmoothingEnabled && !realtimeOverride && ddpSmoothEnsureBuffers();
+  bool smoothing = ddpSmoothingEnabled && ddpSmoothEnsureBuffers();
 
-  if (!realtimeOverride) {
-    if (smoothing) {
-      ddpSmoothStoreBatch(start, stop, data + c, ddpChannelsPerLed);
-    } else {
-      for (unsigned i = start; i < stop; i++, c += ddpChannelsPerLed) {
-        setRealtimePixel(i, data[c], data[c+1], data[c+2], ddpChannelsPerLed >3 ? data[c+3] : 0);
-      }
+  if (smoothing) {
+    ddpSmoothStoreBatch(start, stop, data + c, ddpChannelsPerLed);
+  } else {
+    for (unsigned i = start; i < stop; i++, c += ddpChannelsPerLed) {
+      setRealtimePixel(i, data[c], data[c+1], data[c+2], ddpChannelsPerLed >3 ? data[c+3] : 0);
     }
   }
 
@@ -211,7 +210,7 @@ static void ddpSmoothReleaseLocked() {
 // before allocating) cannot have its fresh buffer freed here.
 static void ddpSmoothMaybeRelease() {
   DdpSmoothLockGuard lock;
-  if (ddpSmoothingEnabled && realtimeMode == REALTIME_MODE_DDP && !realtimeOverride) return;
+  if (ddpSmoothingEnabled && realtimeMode == REALTIME_MODE_DDP) return;
   ddpSmoothReleaseLocked();
 }
 
@@ -222,6 +221,12 @@ static bool ddpSmoothEnsureBuffers() {
   uint16_t total = strip.getLengthTotal();
   if (total == 0) return false;
   if (ddpSmoothTarget && ddpSmoothBufLen >= total) {
+    // Allocation was sized for an equal or larger strip; shrink the active
+    // length if the LED count was reduced so rendering/packet bounds follow it.
+    if (ddpSmoothBufLen != total) {
+      ddpSmoothBufLen = total;
+      ddpSmoothReset();
+    }
     ddpSmoothReqLen = total;
     return true;
   }
@@ -341,7 +346,7 @@ static void ddpRxFpsUpdate() {
 // When smoothing is not active the target plane is freed so effects get the heap.
 bool ddpSmoothLoop() {
   ddpRxFpsUpdate();
-  if (!ddpSmoothingEnabled || realtimeMode != REALTIME_MODE_DDP || realtimeOverride) {
+  if (!ddpSmoothingEnabled || realtimeMode != REALTIME_MODE_DDP) {
     ddpSmoothMaybeRelease();
     return false;
   }
@@ -401,13 +406,14 @@ static void ddpSmoothDebugStats() {
 }
 
 // Report smoothing diagnostic counters (readable from /json/info).
-// enabled is the persisted toggle setting; active is whether smoothing is
-// engaged at this instant (a frame has been shown while DDP streaming with no
-// override). The rendered/skipped counters count since the previous call and are
-// reset each time, so the web UI sees a live rate rather than monotonic totals.
+// enabled is the persisted toggle setting; active reflects whether DDP is
+// actually being displayed right now (including direct DDP when smoothing is
+// off, and regardless of realtime override while DDP frames are arriving).
+// The rendered/skipped counters count since the previous call and are reset
+// each time, so the web UI sees a live rate rather than monotonic totals.
 void ddpSmoothGetStats(bool& enabled, bool& active, uint32_t& rendered, uint32_t& skipped) {
   enabled = ddpSmoothingEnabled;
-  active  = ddpSmoothingEnabled && ddpSmoothHaveShown && (realtimeMode == REALTIME_MODE_DDP);
+  active  = (realtimeMode == REALTIME_MODE_DDP) && (!ddpSmoothingEnabled || ddpSmoothHaveShown);
   uint32_t r = ddpSmoothRenderedFrames;
   uint32_t s = ddpSmoothSkippedLevels;
   ddpSmoothRenderedFrames = 0;

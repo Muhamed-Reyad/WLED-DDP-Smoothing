@@ -409,7 +409,9 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
 // realtimeLock() is called from UDP notifications, JSON API or serial Ada
 void realtimeLock(uint32_t timeoutMs, byte md)
 {
-  if (!realtimeMode && !realtimeOverride) {
+  // DDP has priority over realtime override while streaming (Lumiro mirroring).
+  const bool overrideActive = realtimeOverride && (md != REALTIME_MODE_DDP);
+  if (!realtimeMode && !overrideActive) {
     if (useMainSegmentOnly) {
       Segment& mainseg = strip.getMainSegment();
       mainseg.clear(); // clear entire segment (in case sender transmits less pixels)
@@ -433,7 +435,7 @@ void realtimeLock(uint32_t timeoutMs, byte md)
   }
   realtimeMode = md;
 
-  if (realtimeOverride) return;
+  if (overrideActive) return;
   if (arlsForceMaxBri) strip.setBrightness(255, true);
   if (briT > 0 && md == REALTIME_MODE_GENERIC) strip.show();
 }
