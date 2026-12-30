@@ -117,14 +117,11 @@ describe('Script', () => {
     await checkIfBuiltFilesExist();
   }
 
-  async function checkIfFileWasNewlyCreated(file) {
-    const modifiedTime = fs.statSync(file).mtimeMs;
-    assert(Date.now() - modifiedTime < 500, file + ' was not modified');
-  }
-
   async function testFileModification(sourceFilePath, resultFile) {
     // run cdata.js to ensure html_*.h files are created
     await execPromise('node tools/cdata.js');
+    const resultPath = path.join(folderPath, resultFile);
+    const before = fs.existsSync(resultPath) ? fs.statSync(resultPath).mtimeMs : 0;
 
     // modify file
     fs.appendFileSync(sourceFilePath, ' ');
@@ -134,7 +131,9 @@ describe('Script', () => {
     // run script cdata.js again and wait for it to finish
     await execPromise('node tools/cdata.js');
 
-    await checkIfFileWasNewlyCreated(path.join(folderPath, resultFile));
+    // outputs are written asynchronously, so compare before/after mtimes instead
+    // of requiring the file to be less than 500 ms old when the script exits
+    assert(fs.statSync(resultPath).mtimeMs > before, resultFile + ' was not modified');
   }
 
   describe('should build if', () => {
@@ -157,13 +156,16 @@ describe('Script', () => {
     });
 
     it('script was executed with -f or --force', async () => {
+      const uiPath = path.join(folderPath, 'html_ui.h');
       await execPromise('node tools/cdata.js');
       await new Promise(resolve => setTimeout(resolve, 1000));
+      let before = fs.statSync(uiPath).mtimeMs;
       await execPromise('node tools/cdata.js --force');
-      await checkIfFileWasNewlyCreated(path.join(folderPath, 'html_ui.h'));
+      assert(fs.statSync(uiPath).mtimeMs > before, uiPath + ' was not modified by --force');
       await new Promise(resolve => setTimeout(resolve, 1000));
+      before = fs.statSync(uiPath).mtimeMs;
       await execPromise('node tools/cdata.js -f');
-      await checkIfFileWasNewlyCreated(path.join(folderPath, 'html_ui.h'));
+      assert(fs.statSync(uiPath).mtimeMs > before, uiPath + ' was not modified by -f');
     });
 
     it('a file changes', async () => {
