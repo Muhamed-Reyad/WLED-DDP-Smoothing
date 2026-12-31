@@ -67,6 +67,7 @@ void WLED::loop()
   handleSerial();
   #endif
   handleImprovWifiScan();
+  handleRealtimeFade();
   handleNotifications();
   handleTransitions();
   #ifdef WLED_ENABLE_DMX

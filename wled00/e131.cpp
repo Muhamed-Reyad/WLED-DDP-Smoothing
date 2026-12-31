@@ -427,6 +427,11 @@ uint16_t ddpGetFps() {
   return ddpRxFps;
 }
 
+// True while the smoothing loop is driving strip shows for an active DDP session.
+bool ddpSmoothDisplayActive() {
+  return ddpSmoothingEnabled && ddpSmoothTarget && ddpSmoothHaveShown && (realtimeMode == REALTIME_MODE_DDP);
+}
+
 //E1.31 and Art-Net protocol support
 void handleE131Packet(e131_packet_t* p, IPAddress clientIP, byte protocol, size_t packetLen){
 

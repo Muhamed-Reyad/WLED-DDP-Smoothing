@@ -41,6 +41,10 @@
   #undef WLED_ENABLE_ADALIGHT      // disable has priority over enable
 #endif
 //#define WLED_ENABLE_DMX          // uses 3.5kb
+#if defined(ESP8266) && defined(WLED_DISABLE_OTA) && !defined(WLED_DISABLE_LOXONE)
+  // 1 MB ESP-01 builds have no flash headroom; free Loxone room for Lumiro/realtime features
+  #define WLED_DISABLE_LOXONE
+#endif
 #ifndef WLED_DISABLE_LOXONE
   #define WLED_ENABLE_LOXONE       // uses 1.2kb
 #endif
@@ -637,6 +641,7 @@ WLED_GLOBAL byte bri                 _INIT(briS);          // global brightness 
 WLED_GLOBAL byte briOld              _INIT(0);             // global brightness while in transition loop (previous iteration)
 WLED_GLOBAL byte briT                _INIT(0);             // global brightness during transition
 WLED_GLOBAL byte briLast             _INIT(128);           // brightness before turned off. Used for toggle function
+WLED_GLOBAL byte outputFade          _INIT(255);           // realtime fade-out/in output multiplier (255 = normal)
 WLED_GLOBAL byte whiteLast           _INIT(128);           // white channel before turned off. Used for toggle function in ir.cpp
 
 // button

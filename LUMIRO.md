@@ -71,6 +71,23 @@ Allowed only from a client on the same subnet as the controller's normal home ne
 - `ledConfig`: `/lumiro/config` available.
 - All standard WLED fields remain unchanged.
 
+## Realtime fade transitions
+
+When a realtime stream (DDP / E1.31 / UDP etc.) stops, WLED no longer snaps from the last
+realtime picture back to the normal effect output:
+
+1. The last realtime picture fades to black over the WLED transition duration
+   (`strip.getTransition()`, default 750 ms; fallback 750 ms if 0).
+2. Normal effects resume and fade back in from black over the same duration.
+3. If realtime data arrives during a fade-out, the fade is cancelled and the output
+   fades back up to full brightness from the current level.
+4. A new realtime session fades in from black instead of snapping in.
+
+The fade is implemented as an output multiplier (`outputFade`) applied by
+`WS2812FX::show()` after gamma correction, driven from the main loop by
+`handleRealtimeFade()` in `udp.cpp`. It does not change WLED brightness/BRI settings
+and uses no extra frame buffer.
+
 ## DDP priority over realtime override
 
 While DDP frames are actively arriving, DDP display takes priority over WLED's

@@ -406,11 +406,109 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
   stateUpdated(CALL_MODE_NOTIFICATION);
 }
 
+// Realtime fade-out / fade-in transition state.
+// On realtime timeout/exit the last realtime picture fades to black, then normal
+// WLED effects fade back in. A new realtime stream cancels a fade-out and fades
+// back up. outputFade is applied as an output multiplier in WS2812FX::show().
+#define RT_FADE_IDLE 0
+#define RT_FADE_OUT  1
+#define RT_FADE_IN   2
+
+static uint8_t  rtFadePhase = RT_FADE_IDLE;
+static uint32_t rtFadeStart = 0;
+static uint8_t  rtFadeStartLevel = 255;
+static uint32_t rtFadeLastShow = 0;
+
+static void exitRealtimeNow();
+
+static uint16_t rtFadeDuration() {
+  uint16_t dur = strip.getTransition();
+  if (dur == 0) dur = transitionDelay;
+  if (dur == 0) dur = 750; // realtime transitions always fade
+  return dur;
+}
+
+static void rtFadeShow() {
+  rtFadeLastShow = millis();
+  if (useMainSegmentOnly) strip.trigger();
+  else                    strip.show();
+}
+
+// Called from realtimeLock(); wasInactive is true when realtime was not active.
+static void rtFadeOnLock(bool wasInactive) {
+  if (rtFadePhase == RT_FADE_OUT) {
+    // realtime stream resumed during fade-out: fade back up from current level
+    rtFadePhase = RT_FADE_IN;
+    rtFadeStart = millis();
+    rtFadeStartLevel = outputFade;
+    rtFadeLastShow = 0;
+  } else if (wasInactive && outputFade == 255) {
+    // new realtime session: fade in from black
+    outputFade = 0;
+    rtFadePhase = RT_FADE_IN;
+    rtFadeStart = millis();
+    rtFadeStartLevel = 0;
+    rtFadeLastShow = 0;
+  }
+}
+
+// Main-loop driver for the realtime fade-out / fade-in transition.
+void handleRealtimeFade() {
+  if (rtFadePhase == RT_FADE_IDLE) return;
+
+  const uint32_t now = millis();
+  const uint32_t dur = rtFadeDuration();
+  const uint32_t elapsed = now - rtFadeStart;
+
+  if (rtFadePhase == RT_FADE_OUT) {
+    const bool smoothingShows = (realtimeMode == REALTIME_MODE_DDP) && ddpSmoothDisplayActive();
+    if (elapsed >= dur) {
+      outputFade = 0;
+      exitRealtimeNow();
+      if (realtimeMode == REALTIME_MODE_INACTIVE) {
+        rtFadePhase = RT_FADE_IN;
+        rtFadeStart = now;
+        rtFadeStartLevel = 0;
+        rtFadeLastShow = 0;
+      } else {
+        rtFadePhase = RT_FADE_IDLE;
+        outputFade = 255;
+      }
+      return;
+    }
+    outputFade = (uint8_t)((uint32_t)rtFadeStartLevel * (dur - elapsed) / dur);
+    if (!smoothingShows) {
+      uint16_t cadence = strip.getFrameTime();
+      if (cadence < 20) cadence = 20;
+      if (rtFadeLastShow == 0 || (int32_t)(now - rtFadeLastShow) >= (int32_t)cadence) rtFadeShow();
+    }
+    return;
+  }
+
+  // RT_FADE_IN
+  if (elapsed >= dur) {
+    outputFade = 255;
+    rtFadePhase = RT_FADE_IDLE;
+    strip.trigger();
+    return;
+  }
+  uint16_t range = 255 - rtFadeStartLevel;
+  outputFade = (uint8_t)(rtFadeStartLevel + (uint32_t)range * elapsed / dur);
+  // While realtime is active, make sure the fade-in is visible even for direct
+  // protocols (normal effects are refreshed by strip.service()).
+  if (realtimeMode != REALTIME_MODE_INACTIVE && !((realtimeMode == REALTIME_MODE_DDP) && ddpSmoothDisplayActive())) {
+    uint16_t cadence = strip.getFrameTime();
+    if (cadence < 20) cadence = 20;
+    if (rtFadeLastShow == 0 || (int32_t)(now - rtFadeLastShow) >= (int32_t)cadence) rtFadeShow();
+  }
+}
+
 // realtimeLock() is called from UDP notifications, JSON API or serial Ada
 void realtimeLock(uint32_t timeoutMs, byte md)
 {
   // DDP has priority over realtime override while streaming (Lumiro mirroring).
   const bool overrideActive = realtimeOverride && (md != REALTIME_MODE_DDP);
+  const bool wasInactive = (realtimeMode == REALTIME_MODE_INACTIVE);
   if (!realtimeMode && !overrideActive) {
     if (useMainSegmentOnly) {
       Segment& mainseg = strip.getMainSegment();
@@ -434,13 +532,15 @@ void realtimeLock(uint32_t timeoutMs, byte md)
     realtimeTimeout = (timeoutMs == 255001 || timeoutMs == 65000) ? UINT32_MAX : millis() + timeoutMs;
   }
   realtimeMode = md;
+  if (md != REALTIME_MODE_INACTIVE && !overrideActive) rtFadeOnLock(wasInactive);
 
   if (overrideActive) return;
   if (arlsForceMaxBri) strip.setBrightness(255, true);
   if (briT > 0 && md == REALTIME_MODE_GENERIC) strip.show();
 }
 
-void exitRealtime() {
+// Immediate realtime exit (called after the fade-out phase completes).
+static void exitRealtimeNow() {
   if (!realtimeMode) return;
   if (realtimeOverride == REALTIME_OVERRIDE_ONCE) realtimeOverride = REALTIME_OVERRIDE_NONE;
   strip.setBrightness(bri, true);
@@ -454,6 +554,23 @@ void exitRealtime() {
     strip.show(); // possible fix for #3589
   }
   updateInterfaces(CALL_MODE_WS_SEND);
+}
+
+void exitRealtime() {
+  if (!realtimeMode) return;
+  if (rtFadePhase == RT_FADE_OUT) return; // fade-out already in progress
+  // Only fade if the realtime picture is actually being displayed.
+  const bool overrideActive = realtimeOverride && (realtimeMode != REALTIME_MODE_DDP);
+  if (!overrideActive && strip.getLengthTotal() > 0) {
+    rtFadePhase = RT_FADE_OUT;
+    rtFadeStart = millis();
+    rtFadeStartLevel = outputFade;
+    rtFadeLastShow = 0;
+    return;
+  }
+  rtFadePhase = RT_FADE_IDLE;
+  outputFade = 255;
+  exitRealtimeNow();
 }
 
 
